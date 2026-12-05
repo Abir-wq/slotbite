@@ -1,0 +1,14 @@
+{
+  "name": "slotbite",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Pre-order and pickup-slot system for a restaurant: slot engine, pricing, Stripe payments, QR check-in.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

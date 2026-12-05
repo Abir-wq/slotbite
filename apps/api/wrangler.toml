@@ -1,0 +1,8 @@
+name = "slotbite-api"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+
+# Secrets (never commit them):
+#   npx wrangler secret put SUPABASE_URL
+#   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+# For local development, put them in apps/api/.dev.vars (git-ignored).
