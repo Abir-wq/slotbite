@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { generateSlots, quote, slotStatus, type MenuItem, type RestaurantConfig } from "@slotbite/core";
+import { generateSlots, normalizeDraft, pickSlot, quote, slotStatus, type MenuItem, type RestaurantConfig } from "@slotbite/core";
+import type { LlmClient } from "./llm";
 
 /**
  * Everything the API needs from the outside world. Keeping this as an interface
@@ -24,11 +25,24 @@ export interface Deps {
   menu: Record<string, MenuItem>;
   repo: Repo;
   now: () => Date;
+  /** Optional: without a model, POST /assistant answers 503 and everything else works. */
+  llm?: LlmClient;
 }
 
 const orderSchema = z.object({
   slotStartUtc: z.string().datetime(),
   lines: z.array(z.object({ itemId: z.string().min(1), qty: z.number().int().min(1).max(50) })).min(1).max(30),
+});
+
+const assistantSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  message: z.string().trim().min(1).max(500),
+});
+
+/** Shape we accept from the model. Anything else counts as "not understood". */
+const draftSchema = z.object({
+  lines: z.array(z.object({ itemId: z.unknown(), qty: z.unknown() })).max(30),
+  preferredTime: z.unknown().optional(),
 });
 
 export function createApp(deps: Deps) {
@@ -90,6 +104,45 @@ export function createApp(deps: Deps) {
       if ((e as Error).message.includes("SLOT_FULL")) return c.json({ error: "slot_full" }, 409);
       throw e;
     }
+  });
+
+  /**
+   * AI order assistant. Turns "2 burgers and 2 colas around 12:30" into a priced
+   * proposal in the nearest open slot. It never books: the guest confirms the
+   * proposal and the client then calls POST /orders, which runs all the usual checks.
+   */
+  app.post("/assistant", async (c) => {
+    const parsed = assistantSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", details: parsed.error.flatten() }, 400);
+    if (!deps.llm) return c.json({ error: "assistant_not_configured" }, 503);
+    const { date, message } = parsed.data;
+
+    let raw: unknown;
+    try {
+      raw = await deps.llm.draftOrder(message, Object.values(deps.menu));
+    } catch {
+      return c.json({ error: "assistant_unavailable" }, 502);
+    }
+
+    const draft = draftSchema.safeParse(raw);
+    if (!draft.success) return c.json({ error: "not_understood", message: "Sorry, I could not read an order from that. Try naming dishes from the menu." }, 422);
+    const { lines, preferredTime, warnings } = normalizeDraft(draft.data, deps.menu);
+    if (lines.length === 0) return c.json({ error: "not_understood", message: "I could not find anything from the menu in that message.", warnings }, 422);
+
+    let slots;
+    try {
+      slots = generateSlots(date, deps.config);
+    } catch {
+      return c.json({ error: "invalid_date" }, 400);
+    }
+    const booked = await deps.repo.countBookedForDay(slots.map((s) => s.startUtc));
+    const now = deps.now();
+    const day = slots.map((slot) => ({ slot, status: slotStatus(slot, booked[slot.startUtc] ?? 0, now, deps.config) }));
+    const slot = pickSlot(day, preferredTime);
+    if (!slot) return c.json({ error: "no_open_slot", message: "There is no free pickup slot left on that day.", lines, warnings }, 409);
+    if (preferredTime && slot.label !== preferredTime) warnings.push(`${preferredTime} is not available, so I picked ${slot.label}.`);
+
+    return c.json({ slot, quote: quote(lines, deps.menu, slot.startUtc, deps.config.timezone), warnings });
   });
 
   app.post("/checkin/:token", async (c) => {
