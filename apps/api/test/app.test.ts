@@ -1,41 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createApp, type Repo } from "../src/app";
+import { createApp } from "../src/app";
+import { memoryRepo } from "./helpers";
 import type { LlmClient } from "../src/llm";
 import { menu, restaurantConfig } from "../src/config";
-
-/** In-memory Repo that behaves like the SQL book_order function. */
-function memoryRepo(): Repo & { orders: { slot: string; token: string; status: string }[] } {
-  const orders: { slot: string; token: string; status: string }[] = [];
-  return {
-    orders,
-    async countBooked(slot) {
-      return orders.filter((o) => o.slot === slot && o.status !== "cancelled").length;
-    },
-    async countBookedForDay(slots) {
-      const out: Record<string, number> = {};
-      for (const o of orders) if (slots.includes(o.slot)) out[o.slot] = (out[o.slot] ?? 0) + 1;
-      return out;
-    },
-    async createOrder({ slotStartUtc, capacity }) {
-      if (orders.filter((o) => o.slot === slotStartUtc).length >= capacity) throw new Error("SLOT_FULL");
-      const token = `tok${orders.length + 1}`;
-      orders.push({ slot: slotStartUtc, token, status: "paid" });
-      return { id: `order${orders.length}`, qrToken: token };
-    },
-    async checkIn(token) {
-      const o = orders.find((x) => x.token === token);
-      if (!o) return "not_found";
-      if (o.status === "picked_up") return "already_checked_in";
-      o.status = "picked_up";
-      return "ok";
-    },
-  };
-}
 
 const now = () => new Date("2026-12-07T09:00:00Z"); // Monday 10:00 Berlin
 const setup = () => {
   const repo = memoryRepo();
-  return { repo, app: createApp({ config: restaurantConfig, menu, repo, now }) };
+  return { repo, app: createApp({ config: restaurantConfig, menu, repo, now, staffPin: "1234" }) };
 };
 const post = (app: ReturnType<typeof createApp>, path: string, body: unknown) =>
   app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -82,9 +54,10 @@ describe("API", () => {
     const { app } = setup();
     const res = await post(app, "/orders", { slotStartUtc: "2026-12-07T12:00:00.000Z", lines: [{ itemId: "cola", qty: 2 }] });
     const { qrToken } = (await res.json()) as { qrToken: string };
-    expect((await app.request(`/checkin/${qrToken}`, { method: "POST" })).status).toBe(200);
-    expect((await app.request(`/checkin/${qrToken}`, { method: "POST" })).status).toBe(409);
-    expect((await app.request(`/checkin/nope`, { method: "POST" })).status).toBe(404);
+    const staff = { method: "POST", headers: { "x-staff-pin": "1234" } };
+    expect((await app.request(`/checkin/${qrToken}`, staff)).status).toBe(200);
+    expect((await app.request(`/checkin/${qrToken}`, staff)).status).toBe(409);
+    expect((await app.request(`/checkin/nope`, staff)).status).toBe(404);
   });
 
   describe("POST /assistant", () => {
