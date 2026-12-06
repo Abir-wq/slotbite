@@ -77,7 +77,3 @@ npm run dev
 - [ ] Staff check-in screen (scan QR)
 - [ ] Goods receipt: enter delivered quantities + delivery-note photo → stock updates
 - [ ] Python script: daily orders and stock report
-
-## How I use AI in this project
-
-See [AI_LOG.md](AI_LOG.md).

@@ -5,3 +5,8 @@ dist/
 .dev.vars
 .env*
 *.log
+
+# Private notes, kept locally only
+AI_LOG.md
+CLAUDE.md
+DEPLOY.md
